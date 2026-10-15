@@ -13,7 +13,7 @@ num_workers: 0           # DataLoader workers (0 = main process, safe on macOS)
 # ─────────────────────────────────────────────────────────────────────────────
 # Model
 # ─────────────────────────────────────────────────────────────────────────────
-model_type: "unet"       # unet | deeplab | fcn
+model_type: "unet"       # segmentation: unet | deeplab | fcn; classification also: resnet50 | densenet121
 base_channels: 32        # UNet width multiplier  (32 ≈ 1.9 M params, ignored for DeepLab/FCN)
 pretrained: true         # use ImageNet pre-trained weights for transfer learning
 freeze_layers: "none"    # none | early | backbone (feature extractor freezing)

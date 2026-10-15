@@ -43,6 +43,41 @@ python main.py --mode federated --partition by_class --fl_rounds 20
 python main.py --mode federated --partition random --n_clients 6 --fl_rounds 20
 ```
 
+### IID Classification: Two Pretrained Models
+
+Compare **ResNet-50** and **DenseNet-121**, both initialized with ImageNet
+weights and a new six-class classification head. These names work for both
+centralized and federated classification; they are not segmentation options.
+
+```bash
+python main.py --task classification --mode federated \
+  --model_type resnet50 --pretrained --freeze_layers none \
+  --partition random --n_clients 6 --seed 42 \
+  --fl_algorithm fedavg --fl_rounds 20 --local_epochs 3 \
+  --output_dir outputs/classification_iid_resnet50
+
+python main.py --task classification --mode federated \
+  --model_type densenet121 --pretrained --freeze_layers none \
+  --partition random --n_clients 6 --seed 42 \
+  --fl_algorithm fedavg --fl_rounds 20 --local_epochs 3 \
+  --output_dir outputs/classification_iid_densenet121
+```
+
+Both runs use the same seed, data split, client partition, and training settings.
+The random IID partition gives client sample counts differing by at most one,
+but does not enforce identical class ratios. Separate output directories keep
+the models' checkpoints and histories from overwriting each other.
+
+Pretrained weights are downloaded on first use. `--freeze_layers none` fine-tunes
+all parameters; `backbone` trains only the new classification head; `early`
+freezes the stem and first two residual/dense blocks (including DenseNet's
+following transitions). `--no-pretrained` is available for scratch-training
+controls, but is not used in this comparison.
+
+For compatibility, classification still accepts `deeplab` and `fcn` as aliases
+for ResNet-50, and `unet` selects the small custom CNN. Those three names do not
+represent three distinct classification architectures.
+
 ## Configuration
 
 Edit `configs/config.yaml`:
@@ -90,15 +125,3 @@ python inference.py --checkpoint outputs/federated/best_model.pt --n_samples 32
 - FedAvg: [McMahan et al., 2017](https://arxiv.org/abs/1602.05629)
 - FedProx: [Li et al., 2020](https://arxiv.org/abs/1907.02745)
 - FedOptimizer: [Reddi et al., 2020](https://arxiv.org/abs/2003.00295)
-
-
-
-python main.py --task classification --mode centralized \
-  --model_type deeplab --device auto
-
-  python main.py --task classification --mode federated \
-  --model_type deeplab \
-  --partition by_class \
-  --fl_algorithm fedavg \
-  --fl_rounds 20 \
-  --device auto

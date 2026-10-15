@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import torch.nn as nn
-from torchvision.models import resnet50, ResNet50_Weights
+from torchvision.models import (
+    DenseNet121_Weights,
+    ResNet50_Weights,
+    densenet121,
+    resnet50,
+)
 
 
 class ImageClassifier(nn.Module):
@@ -37,7 +42,7 @@ def _apply_freezing(model: nn.Module, model_type: str, freeze_layers: str | None
         return
 
     freeze_strategy = freeze_layers.lower().strip()
-    if model_type in {"deeplab", "fcn"}:
+    if model_type in {"resnet50", "deeplab", "fcn"}:
         if freeze_strategy in ("backbone", "head_only"):
             for name, param in model.named_parameters():
                 if not name.startswith("fc."):
@@ -45,6 +50,26 @@ def _apply_freezing(model: nn.Module, model_type: str, freeze_layers: str | None
         elif freeze_strategy == "early":
             for name, param in model.named_parameters():
                 if any(name.startswith(prefix) for prefix in ("conv1.", "bn1.", "layer1.", "layer2.")):
+                    param.requires_grad = False
+        else:
+            raise ValueError(
+                f"Unknown freeze_layers '{freeze_layers}'. Choose 'none', 'early', or 'backbone'."
+            )
+    elif model_type == "densenet121":
+        if freeze_strategy in ("backbone", "head_only"):
+            for name, param in model.named_parameters():
+                if not name.startswith("classifier."):
+                    param.requires_grad = False
+        elif freeze_strategy == "early":
+            for name, param in model.named_parameters():
+                if name.startswith((
+                    "features.conv0.",
+                    "features.norm0.",
+                    "features.denseblock1.",
+                    "features.transition1.",
+                    "features.denseblock2.",
+                    "features.transition2.",
+                )):
                     param.requires_grad = False
         else:
             raise ValueError(
@@ -68,18 +93,22 @@ def create_classification_model(
     pretrained: bool = True,
     freeze_layers: str | None = None,
 ) -> nn.Module:
-    """Create a classifier matching the requested experiment model name."""
+    """Create a classifier; legacy ``deeplab``/``fcn`` names alias ResNet-50."""
     model_type = model_type.lower().strip()
     if model_type == "unet":
         model = ImageClassifier(n_classes=n_classes, base_channels=base_channels)
-    elif model_type in {"deeplab", "fcn"}:
+    elif model_type in {"resnet50", "deeplab", "fcn"}:
         weights = ResNet50_Weights.DEFAULT if pretrained else None
         model = resnet50(weights=weights)
         model.fc = nn.Linear(model.fc.in_features, n_classes)
+    elif model_type == "densenet121":
+        weights = DenseNet121_Weights.DEFAULT if pretrained else None
+        model = densenet121(weights=weights)
+        model.classifier = nn.Linear(model.classifier.in_features, n_classes)
     else:
         raise ValueError(
             f"Unknown classification model type '{model_type}'. "
-            "Supported types: unet, deeplab, fcn."
+            "Supported types: resnet50, densenet121, unet, deeplab, fcn."
         )
 
     _apply_freezing(model, model_type, freeze_layers)

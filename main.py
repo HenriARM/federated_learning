@@ -103,7 +103,7 @@ def setup_logging(output_dir: str, mode: str) -> Path:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Binary segmentation on EBHI-SEG: centralized or federated training."
+        description="Segmentation or classification on EBHI-SEG: centralized or federated training."
     )
     parser.add_argument(
         "--config",
@@ -132,7 +132,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--base_channels", type=int, default=None)
     parser.add_argument("--device", default=None, help="cpu | cuda | mps | auto")
     parser.add_argument("--seed", type=int, default=None)
-    parser.add_argument("--model_type", choices=["unet", "deeplab", "fcn"], default=None, help="Model architecture (default: unet).")
+    parser.add_argument(
+        "--model_type",
+        choices=["unet", "deeplab", "fcn", "resnet50", "densenet121"],
+        default=None,
+        help="Model architecture (default: unet). resnet50 and densenet121 are classification-only.",
+    )
     parser.add_argument("--pretrained", action=argparse.BooleanOptionalAction, default=None, help="Use pre-trained weights for transfer learning.")
     parser.add_argument("--freeze_layers", choices=["none", "early", "backbone"], default=None, help="Layer freezing strategy (default: none).")
     # Federated-specific
@@ -161,6 +166,13 @@ def main() -> None:
     # Apply CLI overrides (skip None values)
     overrides = {k: v for k, v in vars(args).items() if v is not None and k not in ("config", "mode")}
     config.update(overrides)
+
+    if config.get("task", "segmentation") != "classification" and config.get("model_type") in {
+        "resnet50", "densenet121"
+    }:
+        raise ValueError(
+            f"Model '{config['model_type']}' requires --task classification."
+        )
 
     # Setup logging BEFORE any prints
     log_file = setup_logging(config['output_dir'], args.mode)
