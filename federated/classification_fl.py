@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import copy
 import random
+from collections import Counter
 from pathlib import Path
 
+import matplotlib.pyplot as plt
 import torch
 from torch.utils.data import DataLoader
 
@@ -57,6 +59,61 @@ def _partition_classification_data(data_root: str, config: dict):
         for name, samples in client_samples.items()
     }
     return clients, val_ds, test_ds
+
+
+def _report_client_distributions(
+    clients: dict[str, EBHISEGClassificationDataset], output_dir: Path
+) -> None:
+    """Print and save training-only class counts and proportions per client."""
+    total_samples = sum(len(dataset) for dataset in clients.values())
+    if not clients or any(len(dataset) == 0 for dataset in clients.values()):
+        raise ValueError("Client distribution reporting requires nonempty client datasets.")
+
+    report = {"total_samples": total_samples, "clients": {}}
+    print("\nClient training distributions (class percentages within each client):")
+    for name, dataset in clients.items():
+        counts = Counter(label for _, label in dataset.samples)
+        n_samples = len(dataset)
+        class_counts = {label: counts[index] for index, label in enumerate(CLASSES)}
+        proportions = {label: count / n_samples for label, count in class_counts.items()}
+        report["clients"][name] = {
+            "n_samples": n_samples,
+            "training_share": n_samples / total_samples,
+            "class_counts": class_counts,
+            "class_proportions": proportions,
+        }
+        print(f"  {name}: n={n_samples}, {n_samples / total_samples:.2%} of training data")
+        print("    " + " | ".join(
+            f"{label}: {class_counts[label]} ({proportions[label]:.2%})"
+            for label in CLASSES
+        ))
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    save_history(report, output_dir / "client_distribution.json")
+    names = list(clients)
+    fig, ax = plt.subplots(figsize=(max(9, len(names) * 1.2), 6))
+    try:
+        bottom = [0.0] * len(names)
+        for label in CLASSES:
+            percentages = [
+                report["clients"][name]["class_proportions"][label] * 100
+                for name in names
+            ]
+            ax.bar(names, percentages, bottom=bottom, label=label)
+            bottom = [base + value for base, value in zip(bottom, percentages)]
+        ax.set_xticks(range(len(names)), [
+            f"{name}\n(n={len(clients[name])})" for name in names
+        ])
+        ax.set_ylim(0, 100)
+        ax.set_ylabel("Class proportion within client (%)")
+        ax.set_xlabel("Client")
+        ax.set_title("Client training class distributions")
+        ax.legend(title="Tissue class", bbox_to_anchor=(1.02, 1), loc="upper left")
+        fig.tight_layout()
+        fig.savefig(output_dir / "client_distribution.png", dpi=150, bbox_inches="tight")
+    finally:
+        plt.close(fig)
+    print(f"  Distribution JSON and stacked-bar chart saved to: {output_dir}\n")
 
 
 def _evaluate(model, loader, criterion, device):
@@ -144,6 +201,7 @@ def run_federated_classification(config: dict) -> tuple[list[dict], dict]:
     output_dir = Path(config.get("output_dir", "outputs")) / "federated_classification"
     output_dir.mkdir(parents=True, exist_ok=True)
     clients, val_ds, test_ds = _partition_classification_data(config["data_root"], config)
+    _report_client_distributions(clients, output_dir)
     val_loader = DataLoader(val_ds, batch_size=config.get("batch_size", 16))
     test_loader = DataLoader(test_ds, batch_size=config.get("batch_size", 16))
     model = create_classification_model(

@@ -78,6 +78,43 @@ For compatibility, classification still accepts `deeplab` and `fcn` as aliases
 for ResNet-50, and `unet` selects the small custom CNN. Those three names do not
 represent three distinct classification architectures.
 
+### Run Both Models with FedAvg and FedProx
+
+Run all four pretrained IID experiments sequentially:
+
+```bash
+python run_classification_experiments.py \
+  --fl_rounds 20 --local_epochs 3 --n_clients 6 --seed 42 \
+  --output_dir outputs/classification_iid
+```
+
+The runner compares ResNet-50 and DenseNet-121 with FedAvg and FedProx, using
+all clients each round and fine-tuning all parameters. Shared configuration
+comes from `configs/config.yaml`; use `--config` for a different file.
+Optional overrides include `--data_root`, `--batch_size`, `--learning_rate`,
+`--mu` (FedProx coefficient), and `--device`. Restrict the matrix with
+`--models resnet50` or `--algorithms fedprox`. A failed run stops the runner.
+
+Every federated classification run (including direct `main.py` runs) prints
+each client's sample count, share of all training data, and per-class counts
+and percentages **before training**. It also saves:
+
+- `client_distribution.png`: 100% stacked bars, one per client, colored by
+  tissue class; labels include client sample counts.
+- `client_distribution.json`: exact counts and proportions (fractions from
+  0 to 1), including classes absent from a client.
+
+The reports cover training samples only, not shared validation or test data.
+They are printed once per experiment because client partitions do not change
+between rounds. With the same seed/config, all four experiments have identical
+client distributions; only the model and algorithm change.
+
+Each combination has its own directory, for example
+`outputs/classification_iid/resnet50_fedprox/federated_classification/`,
+containing the distribution reports, `best_model.pt`, and `fl_history.json`.
+Console output is also captured by the existing per-run training log.
+Use a different `--output_dir` for a new batch to preserve previous results.
+
 ## Configuration
 
 Edit `configs/config.yaml`:
