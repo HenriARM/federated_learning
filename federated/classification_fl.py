@@ -15,7 +15,7 @@ from src.classification_dataset import (
     EBHISEGClassificationDataset,
     build_classification_datasets,
 )
-from src.classification_metrics import classification_metrics
+from src.classification_report import evaluate_classifier, plot_round_histories, save_test_report
 from src.classification_model import create_classification_model
 from src.dataset import CLASSES
 from src.utils import get_device, load_checkpoint, save_checkpoint, save_history, set_seed
@@ -117,23 +117,8 @@ def _report_client_distributions(
 
 
 def _evaluate(model, loader, criterion, device):
-    model.eval()
-    loss_total = 0.0
-    metric_total = {"accuracy": 0.0, "f1_macro": 0.0}
-    with torch.no_grad():
-        for images, targets in loader:
-            images = images.to(device)
-            targets = targets.to(device, dtype=torch.long)
-            logits = model(images)
-            loss_total += criterion(logits, targets).item()
-            metrics = classification_metrics(logits, targets, len(CLASSES))
-            for key in metric_total:
-                metric_total[key] += metrics[key]
-    batches = max(len(loader), 1)
-    return {
-        "loss": loss_total / batches,
-        **{key: value / batches for key, value in metric_total.items()},
-    }
+    metrics, _, _ = evaluate_classifier(model, loader, criterion, device, CLASSES)
+    return metrics
 
 
 def _local_update(global_model, dataset, config, device, algorithm):
@@ -156,12 +141,16 @@ def _local_update(global_model, dataset, config, device, algorithm):
         weight_decay=config.get("weight_decay", 1e-4),
     )
     criterion = torch.nn.CrossEntropyLoss()
+    loss_sum = 0.0
+    examples_seen = 0
     for _ in range(config.get("local_epochs", 3)):
         for images, targets in loader:
             images = images.to(device)
             targets = targets.to(device, dtype=torch.long)
             optimizer.zero_grad()
             loss = criterion(model(images), targets)
+            loss_sum += loss.item() * len(targets)
+            examples_seen += len(targets)
             if algorithm == "fedprox":
                 proximal_loss = sum(
                     torch.sum((parameter - global_parameters[name]) ** 2)
@@ -171,7 +160,11 @@ def _local_update(global_model, dataset, config, device, algorithm):
                 loss = loss + (config.get("mu", 0.01) / 2.0) * proximal_loss
             loss.backward()
             optimizer.step()
-    return model.state_dict(), len(dataset)
+    if not examples_seen:
+        raise ValueError("Local training requires samples and at least one local epoch.")
+    return model.state_dict(), len(dataset), {
+        "loss_sum": loss_sum, "examples_seen": examples_seen,
+    }
 
 
 def _fedavg(model, updates):
@@ -200,6 +193,7 @@ def run_federated_classification(config: dict) -> tuple[list[dict], dict]:
     device = get_device(config.get("device", "auto"))
     output_dir = Path(config.get("output_dir", "outputs")) / "federated_classification"
     output_dir.mkdir(parents=True, exist_ok=True)
+    save_history(config, output_dir / "run_config.json")
     clients, val_ds, test_ds = _partition_classification_data(config["data_root"], config)
     _report_client_distributions(clients, output_dir)
     val_loader = DataLoader(val_ds, batch_size=config.get("batch_size", 16))
@@ -224,16 +218,26 @@ def run_federated_classification(config: dict) -> tuple[list[dict], dict]:
             _local_update(global_model, clients[name], config, device, algorithm)
             for name in selected
         ]
-        _fedavg(global_model, updates)
+        _fedavg(global_model, [(state, count) for state, count, _ in updates])
+        train_loss = sum(stats["loss_sum"] for _, _, stats in updates) / sum(
+            stats["examples_seen"] for _, _, stats in updates
+        )
         metrics = _evaluate(global_model, val_loader, criterion, device)
-        history.append({"round": round_index, **metrics})
-        print(f"Round {round_index}: {metrics}")
+        history.append({"round": round_index, "train_loss": train_loss, **metrics})
+        print(f"Round {round_index}: train_loss={train_loss:.6f}, validation={metrics}")
         if metrics["f1_macro"] > best_f1:
             best_f1 = metrics["f1_macro"]
             save_checkpoint(global_model, None, round_index, metrics, output_dir / "best_model.pt")
 
-    save_history({"rounds": history}, output_dir / "fl_history.json")
-    load_checkpoint(output_dir / "best_model.pt", model)
-    test_metrics = _evaluate(model, test_loader, criterion, device)
+    saved_history = {"rounds": history, "metric_aggregation": "dataset"}
+    save_history(saved_history, output_dir / "fl_history.json")
+    plot_round_histories({config.get("model_type", "classifier"): saved_history}, output_dir / "figures")
+    best_round, _ = load_checkpoint(output_dir / "best_model.pt", model)
+    test_metrics, targets, predictions = evaluate_classifier(model, test_loader, criterion, device, CLASSES)
+    save_test_report(targets, predictions, CLASSES, test_metrics, output_dir / "figures", {
+        "checkpoint_round": best_round, "config": config,
+        "split": "image-level; patient independence not verified",
+        "checkpoint_selection": "dataset-level validation macro-F1",
+    })
     print(f"Test: {test_metrics}")
     return history, test_metrics

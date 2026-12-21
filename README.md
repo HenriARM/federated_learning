@@ -115,6 +115,48 @@ containing the distribution reports, `best_model.pt`, and `fl_history.json`.
 Console output is also captured by the existing per-run training log.
 Use a different `--output_dir` for a new batch to preserve previous results.
 
+### Classification Figures and Test Reports
+
+Generate reports for completed IID experiments **without retraining**:
+
+```bash
+KMP_DUPLICATE_LIB_OK=TRUE python generate_classification_report.py \
+  --runs_dir outputs/classification_iid --device auto
+```
+
+The default destination is `outputs/classification_iid/paper_figures/`.
+Each experiment gets count and row-normalized test confusion matrices,
+per-class precision/recall/F1 bars, validation curves, metrics JSON/CSV, and
+test predictions with image paths. The parent directory contains combined
+validation curves, test metric comparison bars, and a comparison CSV.
+All figures are exported as 300-DPI PNG and vector PDF.
+
+The script loads the existing best checkpoints with `pretrained=False`
+(no weight download), reconstructs the original split from `run_config.json`
+or the single historical run log, and leaves checkpoints/histories untouched.
+The original image collection and ordering must remain unchanged to reproduce
+historical splits. Multiple historical logs without a saved config are rejected
+as ambiguous.
+
+**Historical metric caveat:** older validation/test logs averaged metrics
+across batches, including macro-F1; that is not dataset-level macro-F1.
+Historical curves retain those values and are explicitly labeled. New test
+reports recompute accuracy, macro-F1, and sample-weighted cross-entropy over
+the entire test set. Thus their numbers can differ from old logs. Existing
+checkpoints remain the ones selected by the original validation criterion;
+we cannot retroactively select a different round without its checkpoint.
+
+Future federated classification runs automatically save figures under
+`federated_classification/figures/`, a run config, and per-round `train_loss`.
+This training curve is the sample-weighted mean local cross-entropy over
+selected clients and local epochs, **excluding** the FedProx penalty. It is
+not the global model's loss on a fixed training set. Validation and checkpoint
+selection now use dataset-level metrics. Old runs did not record training
+loss, so it cannot be recovered or plotted from their histories.
+
+These remain image-level evaluations with patient independence unverified.
+Single-run bars do not represent confidence intervals or multi-seed uncertainty.
+
 ## Configuration
 
 Edit `configs/config.yaml`:

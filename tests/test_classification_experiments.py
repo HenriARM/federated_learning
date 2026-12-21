@@ -132,9 +132,16 @@ class DistributionTests(unittest.TestCase):
                     history, metrics = run_federated_classification(config)
                 output_dir = root / algorithm / "federated_classification"
                 self.assertEqual(len(history), 1)
+                self.assertGreaterEqual(history[0]["train_loss"], 0)
                 self.assertIn("accuracy", metrics)
                 self.assertTrue((output_dir / "best_model.pt").is_file())
                 self.assertTrue((output_dir / "fl_history.json").is_file())
+                saved_history = json.loads((output_dir / "fl_history.json").read_text())
+                self.assertEqual(saved_history["metric_aggregation"], "dataset")
+                self.assertEqual(json.loads((output_dir / "run_config.json").read_text()), config)
+                for name in ("round_curves", "confusion_matrix", "confusion_matrix_normalized", "per_class_scores"):
+                    for extension in ("png", "pdf"):
+                        self.assertTrue((output_dir / "figures" / f"{name}.{extension}").is_file())
                 with Image.open(output_dir / "client_distribution.png") as image:
                     image.verify()
                 report = json.loads((output_dir / "client_distribution.json").read_text())
