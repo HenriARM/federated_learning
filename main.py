@@ -103,7 +103,7 @@ def setup_logging(output_dir: str, mode: str) -> Path:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Segmentation or classification on EBHI-SEG: centralized or federated training."
+        description="Centralized or federated pathology image segmentation/classification experiments."
     )
     parser.add_argument(
         "--config",
@@ -124,6 +124,8 @@ def parse_args() -> argparse.Namespace:
     )
     # Convenience overrides matching config.yaml keys
     parser.add_argument("--data_root", default=None)
+    parser.add_argument("--validation_root", default=None, help="Optional external classification validation set root.")
+    parser.add_argument("--classification_dataset", choices=["auto", "ebhi_seg", "nct_crc"], default=None)
     parser.add_argument("--output_dir", default=None)
     parser.add_argument("--epochs", type=int, default=None)
     parser.add_argument("--batch_size", type=int, default=None)
@@ -147,12 +149,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--fl_algorithm", choices=["fedavg", "fedprox", "fedoptimizer"], default=None, help="Federated learning algorithm (default: fedavg).")
     parser.add_argument(
         "--partition",
-        choices=["by_class", "random"],
+        choices=["by_class", "random", "dirichlet"],
         default=None,
         dest="partition_strategy",
         help="Data partition strategy for federated mode (default: by_class).",
     )
     parser.add_argument("--n_clients", type=int, default=None)
+    parser.add_argument("--dirichlet_alpha", type=float, default=None,
+                        help="Dirichlet concentration for heterogeneous classification clients (smaller = more skewed).")
     parser.add_argument("--client_fraction", type=float, default=None)
     return parser.parse_args()
 

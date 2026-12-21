@@ -22,7 +22,6 @@ from src.classification_report import (
     plot_test_comparison,
     save_test_report,
 )
-from src.dataset import CLASSES
 from src.utils import get_device, load_checkpoint, save_history
 
 
@@ -56,32 +55,37 @@ def main() -> None:
     output_dir = args.output_dir or args.runs_dir / "paper_figures"
     device = get_device(args.device)
     histories, results = {}, {}
-    run_dirs = sorted(path.parent.parent for path in args.runs_dir.glob("*/federated_classification/fl_history.json"))
+    run_dirs = sorted(path.parent.parent for path in args.runs_dir.glob("**/federated_classification/fl_history.json"))
     if not run_dirs:
         raise ValueError(f"No completed FL histories found under {args.runs_dir}.")
     for run_dir in run_dirs:
+        run_label = "_".join(run_dir.relative_to(args.runs_dir).parts)
         config = read_run_config(run_dir)
         saved_dir = run_dir / "federated_classification"
         history = json.loads((saved_dir / "fl_history.json").read_text())
-        histories[run_dir.name] = history
+        histories[run_label] = history
         _, val_ds, test_ds = build_classification_datasets(
             config["data_root"], image_size=config["image_size"],
             val_ratio=config["val_ratio"], test_ratio=config["test_ratio"], seed=config["seed"],
+            dataset_name=config.get("classification_dataset", "auto"),
+            validation_root=config.get("validation_root"),
         )
+        class_names = val_ds.class_names
         model = create_classification_model(
-            config["model_type"], len(CLASSES),
+            config["model_type"], len(class_names),
             base_channels=config.get("base_channels", 32), pretrained=False,
         ).to(device)
         checkpoint_round, _ = load_checkpoint(saved_dir / "best_model.pt", model)
         loader = DataLoader(test_ds, batch_size=config["batch_size"], shuffle=False)
         metrics, targets, predictions = evaluate_classifier(
-            model, loader, torch.nn.CrossEntropyLoss(), device, CLASSES
+            model, loader, torch.nn.CrossEntropyLoss(), device, class_names
         )
-        per_run = output_dir / run_dir.name
-        save_test_report(targets, predictions, CLASSES, metrics, per_run, {
+        per_run = output_dir / run_label
+        save_test_report(targets, predictions, class_names, metrics, per_run, {
             "checkpoint": str(saved_dir / "best_model.pt"), "checkpoint_round": checkpoint_round,
             "config": config, "test_samples": len(test_ds), "validation_samples": len(val_ds),
-            "split": "Reconstructed image-level split; patient independence not verified",
+            "split": "Class-stratified image-level test split from training root; patient independence not verified",
+            "validation_source": config.get("validation_root", "held-out split from training root"),
             "checkpoint_selection": (
                 "dataset-level validation macro-F1" if history.get("metric_aggregation") == "dataset"
                 else "legacy batch-averaged validation macro-F1"
@@ -91,9 +95,9 @@ def main() -> None:
             {"image": sample[0], "true_class": target, "predicted_class": prediction}
             for sample, target, prediction in zip(test_ds.samples, targets, predictions)
         ]}, per_run / "test_predictions.json")
-        plot_round_histories({run_dir.name: history}, per_run)
-        results[run_dir.name] = metrics
-        print(f"{run_dir.name}: checkpoint round {checkpoint_round}, test n={len(test_ds)}, {metrics}", flush=True)
+        plot_round_histories({run_label: history}, per_run)
+        results[run_label] = metrics
+        print(f"{run_label}: checkpoint round {checkpoint_round}, test n={len(test_ds)}, {metrics}", flush=True)
         if not all("train_loss" in row for row in history["rounds"]):
             print("  Historical training loss unavailable; no training curve fabricated.", flush=True)
     plot_round_histories(histories, output_dir)

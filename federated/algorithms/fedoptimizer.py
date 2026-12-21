@@ -16,7 +16,7 @@ class FedOptimizer(FLAlgorithm):
     in non-IID settings.
 
     Aggregation update:
-    g_t = Σ_k (n_k/n_total) * [w_k(t) - w(t)]  [gradient direction]
+    g_t = Σ_k (n_k/n_total) * [w(t) - w_k(t)]  [pseudo-gradient]
     m_t = β₁*m_{t-1} + (1-β₁)*g_t              [exponential average]
     v_t = β₂*v_{t-1} + (1-β₂)*g_t²            [variance]
     w(t+1) = w(t) - α * m_t / (√v_t + ε)      [adaptive step]
@@ -84,27 +84,25 @@ class FedOptimizer(FLAlgorithm):
         # Calculate total number of samples
         total_samples = sum(num_samples for _, num_samples in client_updates)
 
-        # Compute aggregated gradient direction
+        # FedOpt uses the negative client model delta as its pseudo-gradient:
+        # delta = global - weighted_client. The server then subtracts the
+        # adaptive pseudo-gradient, moving toward the client updates.
         global_state = self.model.state_dict()
-        gradient_direction = {
-            key: torch.zeros_like(param) for key, param in global_state.items()
-        }
+        parameter_names = {name for name, _ in self.model.named_parameters()}
+        gradient_direction = {name: torch.zeros_like(param) for name, param in self.model.named_parameters()}
 
         for client_state, num_samples in client_updates:
             weight = num_samples / total_samples
             for key in gradient_direction:
-                # g_t = Σ (n_k/n_total) * (w_k - w_global)
+                # g_t = Σ (n_k/n_total) * (w_global - w_k)
                 gradient_direction[key] += weight * (
-                    client_state[key].to(gradient_direction[key].device)
-                    - global_state[key].to(gradient_direction[key].device)
+                    global_state[key].to(gradient_direction[key].device)
+                    - client_state[key].to(gradient_direction[key].device)
                 )
 
         # Update with adaptive optimizer
         with torch.no_grad():
             for name, param in self.model.named_parameters():
-                if name not in gradient_direction:
-                    continue
-
                 g_t = gradient_direction[name]
 
                 # Update biased first moment estimate
@@ -131,3 +129,18 @@ class FedOptimizer(FLAlgorithm):
                 param.data = param.data - self.lr * m_hat / (
                     torch.sqrt(v_hat) + self.eps
                 )
+
+        # Keep non-parameter buffers (for example BatchNorm running moments)
+        # synchronized using the same sample-weighted averaging as FedAvg.
+        averaged_state = self.model.state_dict()
+        with torch.no_grad():
+            for name, value in averaged_state.items():
+                if name in parameter_names:
+                    continue
+                if torch.is_floating_point(value):
+                    value.copy_(sum(
+                        client_state[name].to(value.device) * (num_samples / total_samples)
+                        for client_state, num_samples in client_updates
+                    ))
+                else:
+                    value.copy_(client_updates[0][0][name].to(value.device))

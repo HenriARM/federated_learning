@@ -11,7 +11,6 @@ from tqdm import tqdm
 from src.classification_dataset import build_classification_datasets
 from src.classification_metrics import classification_metrics
 from src.classification_model import create_classification_model
-from src.dataset import CLASSES
 from src.utils import get_device, load_checkpoint, save_checkpoint, save_history, set_seed
 
 
@@ -45,15 +44,16 @@ def run_centralized_classification(config: dict) -> tuple[dict, dict]:
     device = get_device(config.get("device", "auto"))
     output_dir = Path(config.get("output_dir", "outputs")) / "centralized_classification"
     output_dir.mkdir(parents=True, exist_ok=True)
-    n_classes = len(CLASSES)
-
     train_ds, val_ds, test_ds = build_classification_datasets(
         data_root=config["data_root"],
         image_size=config.get("image_size", 224),
         val_ratio=config.get("val_ratio", 0.15),
         test_ratio=config.get("test_ratio", 0.15),
         seed=config.get("seed", 42),
+        dataset_name=config.get("classification_dataset", "auto"),
+        validation_root=config.get("validation_root"),
     )
+    n_classes = len(train_ds.class_names)
     batch_size = config.get("batch_size", 16)
     num_workers = config.get("num_workers", 0)
     train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=num_workers)

@@ -8,6 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
@@ -17,7 +18,7 @@ from src.classification_dataset import (
 )
 from src.classification_report import evaluate_classifier, plot_round_histories, save_test_report
 from src.classification_model import create_classification_model
-from src.dataset import CLASSES
+from federated.algorithms.fedoptimizer import FedOptimizer
 from src.utils import get_device, load_checkpoint, save_checkpoint, save_history, set_seed
 
 
@@ -28,15 +29,18 @@ def _partition_classification_data(data_root: str, config: dict):
         val_ratio=config.get("val_ratio", 0.15),
         test_ratio=config.get("test_ratio", 0.15),
         seed=config.get("seed", 42),
+        dataset_name=config.get("classification_dataset", "auto"),
+        validation_root=config.get("validation_root"),
     )
+    class_names = full_train.class_names
     train_samples = full_train.samples
     strategy = config.get("partition_strategy", "random")
     if strategy == "by_class":
-        grouped = {class_index: [] for class_index in range(len(CLASSES))}
+        grouped = {class_index: [] for class_index in range(len(class_names))}
         for sample in train_samples:
             grouped[sample[1]].append(sample)
         client_samples = {
-            CLASSES[class_index]: samples
+            class_names[class_index]: samples
             for class_index, samples in grouped.items()
             if samples
         }
@@ -50,12 +54,34 @@ def _partition_classification_data(data_root: str, config: dict):
             for index in range(n_clients)
         }
         client_samples = {name: samples for name, samples in client_samples.items() if samples}
+    elif strategy == "dirichlet":
+        n_clients = config.get("n_clients", 6)
+        alpha = config.get("dirichlet_alpha", 0.3)
+        if n_clients < 1 or alpha <= 0:
+            raise ValueError("Dirichlet partition requires n_clients >= 1 and dirichlet_alpha > 0.")
+        rng = np.random.default_rng(config.get("seed", 42))
+        by_client = [[] for _ in range(n_clients)]
+        for class_index in range(len(class_names)):
+            class_samples = [sample for sample in train_samples if sample[1] == class_index]
+            rng.shuffle(class_samples)
+            proportions = rng.dirichlet(np.full(n_clients, alpha))
+            counts = rng.multinomial(len(class_samples), proportions)
+            offset = 0
+            for client_index, count in enumerate(counts):
+                by_client[client_index].extend(class_samples[offset:offset + count])
+                offset += count
+        for samples in by_client:
+            if not samples:
+                donor_index = max(range(n_clients), key=lambda index: len(by_client[index]))
+                samples.append(by_client[donor_index].pop())
+        client_samples = {f"client_{index}": samples for index, samples in enumerate(by_client)}
     else:
         raise ValueError(f"Unknown partition_strategy '{strategy}'")
 
     train_transform = full_train.transform
+    dataset_class = type(full_train)
     clients = {
-        name: EBHISEGClassificationDataset(transform=train_transform, samples=samples)
+        name: dataset_class(transform=train_transform, samples=samples)
         for name, samples in client_samples.items()
     }
     return clients, val_ds, test_ds
@@ -69,12 +95,13 @@ def _report_client_distributions(
     if not clients or any(len(dataset) == 0 for dataset in clients.values()):
         raise ValueError("Client distribution reporting requires nonempty client datasets.")
 
+    class_names = next(iter(clients.values())).class_names
     report = {"total_samples": total_samples, "clients": {}}
     print("\nClient training distributions (class percentages within each client):")
     for name, dataset in clients.items():
         counts = Counter(label for _, label in dataset.samples)
         n_samples = len(dataset)
-        class_counts = {label: counts[index] for index, label in enumerate(CLASSES)}
+        class_counts = {label: counts[index] for index, label in enumerate(class_names)}
         proportions = {label: count / n_samples for label, count in class_counts.items()}
         report["clients"][name] = {
             "n_samples": n_samples,
@@ -85,7 +112,7 @@ def _report_client_distributions(
         print(f"  {name}: n={n_samples}, {n_samples / total_samples:.2%} of training data")
         print("    " + " | ".join(
             f"{label}: {class_counts[label]} ({proportions[label]:.2%})"
-            for label in CLASSES
+            for label in class_names
         ))
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -94,7 +121,7 @@ def _report_client_distributions(
     fig, ax = plt.subplots(figsize=(max(9, len(names) * 1.2), 6))
     try:
         bottom = [0.0] * len(names)
-        for label in CLASSES:
+        for label in class_names:
             percentages = [
                 report["clients"][name]["class_proportions"][label] * 100
                 for name in names
@@ -117,7 +144,7 @@ def _report_client_distributions(
 
 
 def _evaluate(model, loader, criterion, device):
-    metrics, _, _ = evaluate_classifier(model, loader, criterion, device, CLASSES)
+    metrics, _, _ = evaluate_classifier(model, loader, criterion, device, loader.dataset.class_names)
     return metrics
 
 
@@ -185,9 +212,9 @@ def _fedavg(model, updates):
 def run_federated_classification(config: dict) -> tuple[list[dict], dict]:
     """Run weighted FedAvg or FedProx for the classification task."""
     algorithm = config.get("fl_algorithm", "fedavg")
-    if algorithm not in {"fedavg", "fedprox"}:
+    if algorithm not in {"fedavg", "fedprox", "fedoptimizer"}:
         raise NotImplementedError(
-            f"Classification currently supports fedavg and fedprox, got '{algorithm}'."
+            f"Classification supports fedavg, fedprox, and fedoptimizer, got '{algorithm}'."
         )
     set_seed(config.get("seed", 42))
     device = get_device(config.get("device", "auto"))
@@ -195,17 +222,25 @@ def run_federated_classification(config: dict) -> tuple[list[dict], dict]:
     output_dir.mkdir(parents=True, exist_ok=True)
     save_history(config, output_dir / "run_config.json")
     clients, val_ds, test_ds = _partition_classification_data(config["data_root"], config)
+    class_names = val_ds.class_names
     _report_client_distributions(clients, output_dir)
     val_loader = DataLoader(val_ds, batch_size=config.get("batch_size", 16))
     test_loader = DataLoader(test_ds, batch_size=config.get("batch_size", 16))
     model = create_classification_model(
         config.get("model_type", "unet"),
-        len(CLASSES),
+        len(class_names),
         base_channels=config.get("base_channels", 32),
         pretrained=config.get("pretrained", True),
         freeze_layers=config.get("freeze_layers", None),
-    )
+    ).to(device)
     criterion = torch.nn.CrossEntropyLoss()
+    server_optimizer = None
+    if algorithm == "fedoptimizer":
+        server_optimizer = FedOptimizer(
+            model,
+            optimizer=config.get("server_optimizer", "adam"),
+            lr=config.get("server_learning_rate", 0.01),
+        )
     history: list[dict] = []
     best_f1 = -1.0
 
@@ -218,7 +253,11 @@ def run_federated_classification(config: dict) -> tuple[list[dict], dict]:
             _local_update(global_model, clients[name], config, device, algorithm)
             for name in selected
         ]
-        _fedavg(global_model, [(state, count) for state, count, _ in updates])
+        client_states = [(state, count) for state, count, _ in updates]
+        if server_optimizer is None:
+            _fedavg(global_model, client_states)
+        else:
+            server_optimizer.aggregate(client_states)
         train_loss = sum(stats["loss_sum"] for _, _, stats in updates) / sum(
             stats["examples_seen"] for _, _, stats in updates
         )
@@ -233,10 +272,12 @@ def run_federated_classification(config: dict) -> tuple[list[dict], dict]:
     save_history(saved_history, output_dir / "fl_history.json")
     plot_round_histories({config.get("model_type", "classifier"): saved_history}, output_dir / "figures")
     best_round, _ = load_checkpoint(output_dir / "best_model.pt", model)
-    test_metrics, targets, predictions = evaluate_classifier(model, test_loader, criterion, device, CLASSES)
-    save_test_report(targets, predictions, CLASSES, test_metrics, output_dir / "figures", {
+    test_metrics, targets, predictions = evaluate_classifier(model, test_loader, criterion, device, class_names)
+    save_test_report(targets, predictions, class_names, test_metrics, output_dir / "figures", {
         "checkpoint_round": best_round, "config": config,
         "split": "image-level; patient independence not verified",
+        "validation_source": config.get("validation_root", "held-out split from training root"),
+        "test_source": config["data_root"],
         "checkpoint_selection": "dataset-level validation macro-F1",
     })
     print(f"Test: {test_metrics}")

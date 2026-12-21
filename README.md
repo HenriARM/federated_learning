@@ -115,6 +115,40 @@ containing the distribution reports, `best_model.pt`, and `fl_history.json`.
 Console output is also captured by the existing per-run training log.
 Use a different `--output_dir` for a new batch to preserve previous results.
 
+### NCT-CRC-HE Federated Classification
+
+The classification pipeline also supports NCT-CRC-HE-100K. Class labels come
+from its nine folder names: ADI, BACK, DEB, LYM, MUC, MUS, NORM, STR, and TUM.
+Images are read from TIFF files directly inside each class folder. The
+EBHI-SEG loader and its existing experiment runner remain available.
+
+After extracting NCT-CRC-HE-100K to `data/NCT-CRC-HE-100K` and the linked
+CRC-VAL-HE-7K set to `data/CRC-VAL-HE-7K`, run the model/algorithm matrix:
+
+```bash
+python run_nct_classification_experiments.py \
+  --fl_rounds 20 --local_epochs 3 --n_clients 6 --dirichlet_alpha 0.3 \
+  --output_dir outputs/nct_crc
+```
+
+The runner compares ResNet-50 and DenseNet-121 with FedAvg, FedProx, and
+server-side FedAdam (selected as `fedoptimizer`). It uses all six clients per
+round and fine-tunes ImageNet-pretrained weights. Each run gets a separate
+directory under `outputs/nct_crc/alpha_0.3/`. Use `--models`, `--algorithms`,
+`--validation_root`, or `--device` to adjust the matrix.
+
+The default `dirichlet` partition samples each clinic's class proportions with
+concentration `alpha=0.3`; smaller alpha generally creates more skewed clinics.
+The seed, client count, alpha, and exact client distributions are saved with
+each run. CRC-VAL-HE-7K is used for validation and checkpoint selection; a
+class-stratified 15% held-out split from NCT-CRC-HE-100K is used for final test
+metrics. This is a patch-level split, and patient independence is not
+established by this code.
+
+The NCT-CRC repository describes possible class-correlated color and image
+processing artifacts, so high patch classification scores need cautious
+interpretation. See the [dataset experiment notes](https://github.com/gmalivenko/NCT-CRC-HE-experiments).
+
 ### Classification Figures and Test Reports
 
 Generate reports for completed IID experiments **without retraining**:
